@@ -78,13 +78,15 @@ export function StatusBadge({ status }: { status: PaymentStatus | AdminStatus | 
     Nonaktif: 'bg-slate-100 text-slate-600 border-slate-200',
   };
 
+  const label = status === 'Lunas' ? 'Sudah Bayar' : status;
+
   return (
     <span
       className={`inline-flex items-center px-2.5 py-0.5 rounded-md border text-xs font-semibold whitespace-nowrap ${
         map[status] || map.Nonaktif
       }`}
     >
-      {status}
+      {label}
     </span>
   );
 }

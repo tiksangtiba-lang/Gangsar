@@ -96,18 +96,24 @@ export function computeCustomerPeriodSummary(
   bulan: number,
   tahun: number
 ): CustomerPeriodSummary[] {
+  const targetBulan = Number(bulan);
+  const targetTahun = Number(tahun);
   const grouped = new Map<string, Pembayaran[]>();
   for (const pay of pembayaran) {
-    if (Number(pay.periode_bulan) === bulan && Number(pay.periode_tahun) === tahun) {
-      const list = grouped.get(pay.id_pelanggan) || [];
+    const payBulan = Number(String(pay.periode_bulan ?? '').trim());
+    const payTahun = Number(String(pay.periode_tahun ?? '').trim());
+    if (payBulan === targetBulan && payTahun === targetTahun) {
+      const custKey = String(pay.id_pelanggan ?? '').trim();
+      const list = grouped.get(custKey) || [];
       list.push(pay);
-      grouped.set(pay.id_pelanggan, list);
+      grouped.set(custKey, list);
     }
   }
 
   return pelanggan.map((customer) => {
-    const txList = (grouped.get(customer.id_pelanggan) || []).sort((a, b) =>
-      b.id_transaksi.localeCompare(a.id_transaksi)
+    const custKey = String(customer.id_pelanggan ?? '').trim();
+    const txList = (grouped.get(custKey) || []).sort((a, b) =>
+      String(b.id_transaksi).localeCompare(String(a.id_transaksi))
     );
     const totalDibayar = txList.reduce((acc, t) => acc + (Number(t.nominal_pembayaran) || 0), 0);
     const totalTagihan = Number(customer.biaya_bulanan) || 0;

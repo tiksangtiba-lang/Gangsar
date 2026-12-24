@@ -205,8 +205,14 @@ export default function App() {
   ): Promise<Pembayaran> => {
     if (!sessionToken) throw new Error('Sesi berakhir.');
     const res = await api.createPayment(sessionToken, payload);
+    // Perbarui state lokal langsung agar status & penerima langsung berubah sebelum refresh selesai
+    setData((prev) => {
+      if (!prev) return prev;
+      const exists = prev.pembayaran.some((p) => p.id_transaksi === res.data.id_transaksi);
+      return exists ? prev : { ...prev, pembayaran: [...prev.pembayaran, res.data] };
+    });
     pushToast('success', res.message);
-    await loadSnapshot(sessionToken, { silent: true });
+    void loadSnapshot(sessionToken, { silent: true });
     return res.data;
   };
 
@@ -463,6 +469,8 @@ export default function App() {
         onClose={() => setQuickPayCustomer(null)}
         onSubmit={async (payload) => {
           const saved = await handleQuickPaySubmit(payload);
+          setSelectedBulan(Number(saved.periode_bulan));
+          setSelectedTahun(Number(saved.periode_tahun));
           setQuickPayCustomer(null);
           setReceiptPayment(saved);
         }}

@@ -134,6 +134,18 @@ export function CustomersPage({
     [data.pelanggan, data.pembayaran, selectedBulan, selectedTahun]
   );
 
+  const latestPaymentByCustomer = useMemo(() => {
+    const map = new Map<string, Pembayaran>();
+    for (const pay of data.pembayaran) {
+      const key = String(pay.id_pelanggan ?? '').trim();
+      const prev = map.get(key);
+      if (!prev || String(pay.id_transaksi).localeCompare(String(prev.id_transaksi)) > 0) {
+        map.set(key, pay);
+      }
+    }
+    return map;
+  }, [data.pembayaran]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return allSummaries
@@ -324,7 +336,7 @@ export function CustomersPage({
             className="md:col-span-2 px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
           >
             <option value="Semua">Semua Tagihan</option>
-            <option value="Lunas">Lunas</option>
+            <option value="Lunas">Sudah Bayar (Lunas)</option>
             <option value="Sebagian">Sebagian</option>
             <option value="Belum Bayar">Belum Bayar</option>
             <option value="Nonaktif">Nonaktif</option>
@@ -428,7 +440,16 @@ export function CustomersPage({
                 <tbody className="divide-y divide-slate-100">
                   {pageItems.map((item) => {
                     const c = item.customer;
-                    const hasPayments = data.pembayaran.some((p) => p.id_pelanggan === c.id_pelanggan);
+                    const custKey = String(c.id_pelanggan ?? '').trim();
+                    const hasPayments = data.pembayaran.some(
+                      (p) => String(p.id_pelanggan ?? '').trim() === custKey
+                    );
+                    const lastPay = latestPaymentByCustomer.get(custKey);
+                    const paidDifferentPeriod =
+                      item.status === 'Belum Bayar' &&
+                      lastPay &&
+                      (Number(lastPay.periode_bulan) !== Number(selectedBulan) ||
+                        Number(lastPay.periode_tahun) !== Number(selectedTahun));
                     return (
                       <tr key={c.id_pelanggan} className="hover:bg-slate-50/80 transition-colors">
                         <td className="px-4 py-3">
@@ -451,9 +472,25 @@ export function CustomersPage({
                         </td>
                         <td className="px-3 py-3 whitespace-nowrap">
                           <StatusBadge status={item.status} />
+                          {paidDifferentPeriod && lastPay && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onPeriodChange(Number(lastPay.periode_bulan), Number(lastPay.periode_tahun))
+                              }
+                              className="block mt-1 text-[10px] font-semibold text-[#1D6FEB] hover:underline"
+                            >
+                              Bayar bln: {formatPeriode(Number(lastPay.periode_bulan), Number(lastPay.periode_tahun))}
+                            </button>
+                          )}
                         </td>
                         <td className="px-3 py-3 text-xs text-slate-600 whitespace-nowrap">
                           {item.penerimaTerakhir}
+                          {paidDifferentPeriod && lastPay && (
+                            <div className="text-[10px] text-slate-400">
+                              Terakhir: {lastPay.nama_penerima}
+                            </div>
+                          )}
                         </td>
                         <td className="px-4 py-3">
                           <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
