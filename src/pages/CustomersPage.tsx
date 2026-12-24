@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   CreditCard,
   Eye,
+  FileDown,
   History,
   Loader2,
   Pencil,
@@ -22,6 +23,7 @@ import type {
 import {
   computeCustomerPeriodSummary,
   ddmmyyyyToInputDate,
+  exportCustomerHistoryPdf,
   formatPeriode,
   formatRupiah,
   getWibCurrent,
@@ -243,6 +245,16 @@ export function CustomersPage({
       .filter((p) => p.id_pelanggan === historyTarget.id_pelanggan)
       .sort((a, b) => b.id_transaksi.localeCompare(a.id_transaksi));
   }, [historyTarget, data.pembayaran]);
+
+  const customerHistoryTotal = useMemo(
+    () => customerHistory.reduce((sum, tx) => sum + (Number(tx.nominal_pembayaran) || 0), 0),
+    [customerHistory]
+  );
+
+  const handleDownloadHistoryPdf = (customer: Pelanggan) => {
+    const payments = data.pembayaran.filter((p) => p.id_pelanggan === customer.id_pelanggan);
+    exportCustomerHistoryPdf(customer, payments, data.pengaturan);
+  };
 
   const handleDemoSeed = async () => {
     setIsSeeding(true);
@@ -470,6 +482,15 @@ export function CustomersPage({
                               className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100"
                             >
                               <History className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadHistoryPdf(c)}
+                              title="Unduh PDF Riwayat Pembayaran"
+                              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-slate-200 text-[#0B1F44] hover:bg-blue-50 hover:border-blue-200 hover:text-[#1D6FEB] text-[11px] font-semibold transition-colors"
+                            >
+                              <FileDown className="w-3.5 h-3.5" />
+                              PDF
                             </button>
                             <button
                               type="button"
@@ -724,44 +745,65 @@ export function CustomersPage({
         subtitle={`${historyTarget?.id_pelanggan || ''} · Port ${historyTarget?.nomor_port || ''}`}
         maxWidth="max-w-2xl"
       >
-        {customerHistory.length === 0 ? (
-          <div className="py-10 text-center text-sm text-slate-500">
-            Pelanggan ini belum memiliki riwayat transaksi pembayaran.
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs">
-              <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
-                <tr>
-                  <th className="text-left font-semibold px-3 py-2">ID Transaksi</th>
-                  <th className="text-left font-semibold px-3 py-2">Periode</th>
-                  <th className="text-right font-semibold px-3 py-2">Nominal</th>
-                  <th className="text-left font-semibold px-3 py-2">Tanggal & Waktu</th>
-                  <th className="text-left font-semibold px-3 py-2">Metode</th>
-                  <th className="text-left font-semibold px-3 py-2">Penerima</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {customerHistory.map((tx) => (
-                  <tr
-                    key={tx.id_transaksi}
-                    onClick={() => onViewReceipt(tx)}
-                    className="hover:bg-blue-50/40 cursor-pointer"
-                  >
-                    <td className="px-3 py-2.5 font-mono font-semibold text-[#1D6FEB]">{tx.id_transaksi}</td>
-                    <td className="px-3 py-2.5">{formatPeriode(tx.periode_bulan, tx.periode_tahun)}</td>
-                    <td className="px-3 py-2.5 text-right font-mono tabular-nums font-semibold text-emerald-700">
-                      {formatRupiah(tx.nominal_pembayaran)}
-                    </td>
-                    <td className="px-3 py-2.5 font-mono tabular-nums text-slate-600">
-                      {tx.tanggal_pembayaran} {tx.waktu_pembayaran}
-                    </td>
-                    <td className="px-3 py-2.5">{tx.metode_pembayaran}</td>
-                    <td className="px-3 py-2.5">{tx.nama_penerima}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+        {historyTarget && (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+              <div className="text-xs text-slate-600">
+                Total <strong className="text-slate-900">{customerHistory.length}</strong> transaksi ·{' '}
+                <strong className="text-emerald-700 font-mono tabular-nums">
+                  {formatRupiah(customerHistoryTotal)}
+                </strong>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleDownloadHistoryPdf(historyTarget)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0B1F44] hover:bg-[#112D5E] text-white text-xs font-semibold transition-colors"
+              >
+                <FileDown className="w-3.5 h-3.5" />
+                Unduh / Cetak PDF
+              </button>
+            </div>
+
+            {customerHistory.length === 0 ? (
+              <div className="py-10 text-center text-sm text-slate-500">
+                Pelanggan ini belum memiliki riwayat transaksi pembayaran.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
+                    <tr>
+                      <th className="text-left font-semibold px-3 py-2">ID Transaksi</th>
+                      <th className="text-left font-semibold px-3 py-2">Periode</th>
+                      <th className="text-right font-semibold px-3 py-2">Nominal</th>
+                      <th className="text-left font-semibold px-3 py-2">Tanggal & Waktu</th>
+                      <th className="text-left font-semibold px-3 py-2">Metode</th>
+                      <th className="text-left font-semibold px-3 py-2">Penerima</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {customerHistory.map((tx) => (
+                      <tr
+                        key={tx.id_transaksi}
+                        onClick={() => onViewReceipt(tx)}
+                        className="hover:bg-blue-50/40 cursor-pointer"
+                      >
+                        <td className="px-3 py-2.5 font-mono font-semibold text-[#1D6FEB]">{tx.id_transaksi}</td>
+                        <td className="px-3 py-2.5">{formatPeriode(tx.periode_bulan, tx.periode_tahun)}</td>
+                        <td className="px-3 py-2.5 text-right font-mono tabular-nums font-semibold text-emerald-700">
+                          {formatRupiah(tx.nominal_pembayaran)}
+                        </td>
+                        <td className="px-3 py-2.5 font-mono tabular-nums text-slate-600">
+                          {tx.tanggal_pembayaran} {tx.waktu_pembayaran}
+                        </td>
+                        <td className="px-3 py-2.5">{tx.metode_pembayaran}</td>
+                        <td className="px-3 py-2.5">{tx.nama_penerima}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         )}
       </ModalShell>

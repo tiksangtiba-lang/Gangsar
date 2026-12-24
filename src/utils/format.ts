@@ -345,3 +345,170 @@ export function exportReportPdf(options: {
 
   doc.save(options.filename.endsWith('.pdf') ? options.filename : `${options.filename}.pdf`);
 }
+
+export function exportCustomerHistoryPdf(
+  customer: Pelanggan,
+  payments: Pembayaran[],
+  pengaturan: Pengaturan
+) {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = 210;
+  const namaUsaha = (pengaturan.nama_usaha || 'GANGSAR NET').toUpperCase();
+  const wib = getWibCurrent();
+
+  // Header Banner
+  doc.setFillColor(11, 31, 68);
+  doc.rect(0, 0, pageWidth, 26, 'F');
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(14);
+  doc.text(namaUsaha, 14, 11);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.5);
+  doc.text('RIWAYAT PEMBAYARAN PELANGGAN', 14, 18);
+
+  doc.setFontSize(8);
+  doc.text(`Dicetak: ${wib.tanggal} ${wib.waktu}`, pageWidth - 14, 11, { align: 'right' });
+  const contactLine = [pengaturan.alamat_usaha, pengaturan.nomor_whatsapp ? `WA: ${pengaturan.nomor_whatsapp}` : '']
+    .filter(Boolean)
+    .join(' · ');
+  if (contactLine) {
+    doc.text(contactLine, pageWidth - 14, 18, { align: 'right' });
+  }
+
+  // Customer Info Box
+  const infoY = 33;
+  doc.setFillColor(244, 247, 251);
+  doc.setDrawColor(226, 232, 240);
+  doc.roundedRect(14, infoY, pageWidth - 28, 28, 2, 2, 'FD');
+
+  const leftFields: Array<[string, string]> = [
+    ['ID Pelanggan', customer.id_pelanggan],
+    ['Nama Pelanggan', customer.nama_pelanggan],
+    ['Nomor Port', customer.nomor_port],
+    ['Paket WiFi', `${customer.paket_wifi} (${formatRupiah(customer.biaya_bulanan)}/bln)`],
+  ];
+  const rightFields: Array<[string, string]> = [
+    ['No. WhatsApp', customer.nomor_whatsapp || '-'],
+    ['Alamat', customer.alamat || '-'],
+    ['Tgl Pemasangan', customer.tanggal_pemasangan || '-'],
+    ['Status', customer.status_pelanggan],
+  ];
+
+  leftFields.forEach(([label, value], i) => {
+    const y = infoY + 6.5 + i * 5.6;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(100, 116, 139);
+    doc.text(label, 18, y);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(11, 31, 68);
+    const trimmed = doc.splitTextToSize(`: ${value}`, 62)[0] || `: ${value}`;
+    doc.text(trimmed, 46, y);
+  });
+
+  rightFields.forEach(([label, value], i) => {
+    const y = infoY + 6.5 + i * 5.6;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(100, 116, 139);
+    doc.text(label, 112, y);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(
+      label === 'Status' && value === 'Aktif' ? 22 : label === 'Status' ? 180 : 11,
+      label === 'Status' && value === 'Aktif' ? 163 : label === 'Status' ? 83 : 31,
+      label === 'Status' && value === 'Aktif' ? 74 : label === 'Status' ? 9 : 68
+    );
+    const trimmed = doc.splitTextToSize(`: ${value}`, 58)[0] || `: ${value}`;
+    doc.text(trimmed, 136, y);
+  });
+
+  // Sort payments newest first
+  const sorted = [...payments].sort((a, b) => b.id_transaksi.localeCompare(a.id_transaksi));
+  const totalPaid = sorted.reduce((sum, p) => sum + (Number(p.nominal_pembayaran) || 0), 0);
+  const lastTx = sorted[0];
+
+  // Summary Strip
+  const sumY = 67;
+  doc.setFontSize(8.5);
+  const summaryItems: Array<[string, string]> = [
+    ['Total Transaksi', `${sorted.length} transaksi`],
+    ['Total Pembayaran', formatRupiah(totalPaid)],
+    [
+      'Transaksi Terakhir',
+      lastTx ? `${lastTx.tanggal_pembayaran} (${formatPeriode(lastTx.periode_bulan, lastTx.periode_tahun)})` : '-',
+    ],
+  ];
+  summaryItems.forEach(([label, value], i) => {
+    const x = 14 + i * 62;
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(100, 116, 139);
+    doc.text(label, x, sumY);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(i === 1 ? 21 : 11, i === 1 ? 128 : 31, i === 1 ? 61 : 68);
+    doc.text(value, x, sumY + 5);
+  });
+
+  const tableStartY = 78;
+  if (sorted.length === 0) {
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(9.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      'Pelanggan ini belum memiliki riwayat transaksi pembayaran.',
+      pageWidth / 2,
+      tableStartY + 12,
+      { align: 'center' }
+    );
+  } else {
+    autoTable(doc, {
+      startY: tableStartY,
+      margin: { left: 14, right: 14, bottom: 20 },
+      head: [['No', 'ID Transaksi', 'Periode', 'Tagihan', 'Dibayar', 'Tanggal & Waktu', 'Metode', 'Penerima', 'Catatan']],
+      body: sorted.map((tx, idx) => [
+        String(idx + 1),
+        tx.id_transaksi,
+        formatPeriode(tx.periode_bulan, tx.periode_tahun),
+        formatRupiah(tx.nominal_tagihan),
+        formatRupiah(tx.nominal_pembayaran),
+        `${tx.tanggal_pembayaran}\n${tx.waktu_pembayaran}`,
+        tx.metode_pembayaran,
+        tx.nama_penerima,
+        tx.catatan || '-',
+      ]),
+      foot: [['', '', '', 'TOTAL DIBAYAR', formatRupiah(totalPaid), '', '', '', '']],
+      styles: { fontSize: 7.3, cellPadding: 2.2, valign: 'middle' },
+      headStyles: { fillColor: [11, 31, 68], textColor: [255, 255, 255], fontStyle: 'bold' },
+      footStyles: { fillColor: [241, 245, 249], textColor: [11, 31, 68], fontStyle: 'bold' },
+      alternateRowStyles: { fillColor: [248, 250, 252] },
+      columnStyles: {
+        0: { halign: 'center', cellWidth: 8 },
+        1: { cellWidth: 22 },
+        2: { cellWidth: 24 },
+        3: { halign: 'right', cellWidth: 20 },
+        4: { halign: 'right', cellWidth: 21 },
+        5: { cellWidth: 24 },
+        6: { cellWidth: 19 },
+        7: { cellWidth: 20 },
+        8: { cellWidth: 'auto' },
+      },
+    });
+  }
+
+  // Footer note & page numbers
+  const totalPages = doc.getNumberOfPages();
+  const footerNote =
+    pengaturan.catatan_kuitansi || 'Terima kasih telah menggunakan layanan Gangsar NET.';
+  for (let p = 1; p <= totalPages; p++) {
+    doc.setPage(p);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(footerNote, 14, 289);
+    doc.text(`Halaman ${p} dari ${totalPages}`, pageWidth - 14, 289, { align: 'right' });
+  }
+
+  const safeName = customer.nama_pelanggan.replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-|-$/g, '') || 'Pelanggan';
+  doc.save(`Riwayat-Pembayaran-${customer.id_pelanggan}-${safeName}.pdf`);
+}
+
