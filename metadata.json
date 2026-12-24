@@ -1,0 +1,6 @@
+{
+  "name": "GANGSAR NET",
+  "description": "Sistem Manajemen Pelanggan WiFi full-stack terintegrasi Google Spreadsheet, autentikasi Google admin tertutup, pencatatan pembayaran WIB, laporan keuangan, dan bukti pembayaran.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
