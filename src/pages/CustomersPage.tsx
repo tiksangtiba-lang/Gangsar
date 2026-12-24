@@ -146,6 +146,80 @@ export function CustomersPage({
     return map;
   }, [data.pembayaran]);
 
+  // Hitung status bayar lanjutan (bayar di muka) dan tunggakan per pelanggan secara independen
+  const customerPeriodInsights = useMemo(() => {
+    const toIndex = (b: number, t: number) => t * 12 + (b - 1);
+    const fromIndex = (idx: number) => ({ bulan: (idx % 12) + 1, tahun: Math.floor(idx / 12) });
+    const viewedIdx = toIndex(Number(selectedBulan), Number(selectedTahun));
+
+    // Bulan transaksi paling awal di sistem agar data lama sebelum aplikasi dipakai tidak memicu tunggakan palsu
+    let earliestAppIdx: number | null = null;
+    const paidByCustMonth = new Map<string, Map<number, number>>();
+
+    for (const pay of data.pembayaran) {
+      const key = String(pay.id_pelanggan ?? '').trim();
+      const pb = Number(String(pay.periode_bulan ?? '').trim());
+      const pt = Number(String(pay.periode_tahun ?? '').trim());
+      if (!pb || !pt) continue;
+      const pIdx = toIndex(pb, pt);
+      if (earliestAppIdx === null || pIdx < earliestAppIdx) earliestAppIdx = pIdx;
+      let custMap = paidByCustMonth.get(key);
+      if (!custMap) {
+        custMap = new Map<number, number>();
+        paidByCustMonth.set(key, custMap);
+      }
+      custMap.set(pIdx, (custMap.get(pIdx) || 0) + (Number(pay.nominal_pembayaran) || 0));
+    }
+
+    const result = new Map<
+      string,
+      {
+        paidThrough: { bulan: number; tahun: number } | null;
+        arrears: Array<{ bulan: number; tahun: number }>;
+      }
+    >();
+
+    for (const c of data.pelanggan) {
+      const key = String(c.id_pelanggan ?? '').trim();
+      const custMap = paidByCustMonth.get(key) || new Map<number, number>();
+      const tagihan = Number(c.biaya_bulanan) || 0;
+
+      // Bulan terjauh yang sudah dibayar lunas di atas bulan yang sedang dilihat
+      let maxFutureIdx: number | null = null;
+      for (const [pIdx, total] of custMap.entries()) {
+        if (pIdx > viewedIdx && tagihan > 0 && total >= tagihan) {
+          if (maxFutureIdx === null || pIdx > maxFutureIdx) maxFutureIdx = pIdx;
+        }
+      }
+
+      // Tunggakan bulan sebelum periode yang sedang dilihat (khusus pelanggan Aktif)
+      const arrears: Array<{ bulan: number; tahun: number }> = [];
+      if (c.status_pelanggan === 'Aktif' && earliestAppIdx !== null && tagihan > 0) {
+        let startIdx = earliestAppIdx;
+        const m = (c.tanggal_pemasangan || '').match(/^(\d{2})-(\d{2})-(\d{4})$/);
+        if (m) {
+          const installIdx = toIndex(Number(m[2]), Number(m[3]));
+          if (installIdx > startIdx) startIdx = installIdx;
+        }
+        // Batasi pemeriksaan maksimal 12 bulan ke belakang agar ringan
+        const cappedStart = Math.max(startIdx, viewedIdx - 12);
+        for (let idx = cappedStart; idx < viewedIdx; idx++) {
+          const paid = custMap.get(idx) || 0;
+          if (paid < tagihan) {
+            arrears.push(fromIndex(idx));
+          }
+        }
+      }
+
+      result.set(key, {
+        paidThrough: maxFutureIdx !== null ? fromIndex(maxFutureIdx) : null,
+        arrears,
+      });
+    }
+
+    return result;
+  }, [data.pelanggan, data.pembayaran, selectedBulan, selectedTahun]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return allSummaries
@@ -336,9 +410,9 @@ export function CustomersPage({
             className="md:col-span-2 px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
           >
             <option value="Semua">Semua Tagihan</option>
-            <option value="Lunas">Sudah Bayar (Lunas)</option>
+            <option value="Lunas">Sudah Bayar</option>
             <option value="Sebagian">Sebagian</option>
-            <option value="Belum Bayar">Belum Bayar</option>
+            <option value="Belum Bayar">Belum Lunas</option>
             <option value="Nonaktif">Nonaktif</option>
           </select>
           <select
@@ -445,8 +519,16 @@ export function CustomersPage({
                       (p) => String(p.id_pelanggan ?? '').trim() === custKey
                     );
                     const lastPay = latestPaymentByCustomer.get(custKey);
+                    const insight = customerPeriodInsights.get(custKey);
+                    const hasPastArrears = Boolean(insight && insight.arrears.length > 0);
+                    const firstArrear = insight?.arrears[0] || null;
+                    const paidThrough = insight?.paidThrough || null;
+                    const totalUnpaidMonths =
+                      (insight?.arrears.length || 0) + (item.status === 'Belum Bayar' ? 1 : 0);
                     const paidDifferentPeriod =
                       item.status === 'Belum Bayar' &&
+                      !hasPastArrears &&
+                      !paidThrough &&
                       lastPay &&
                       (Number(lastPay.periode_bulan) !== Number(selectedBulan) ||
                         Number(lastPay.periode_tahun) !== Number(selectedTahun));
@@ -471,7 +553,29 @@ export function CustomersPage({
                           )}
                         </td>
                         <td className="px-3 py-3 whitespace-nowrap">
-                          <StatusBadge status={item.status} />
+                          {item.status === 'Lunas' && hasPastArrears ? (
+                            <StatusBadge status="Sebagian" label="Belum Lunas" tone="amber" />
+                          ) : (
+                            <StatusBadge status={item.status} />
+                          )}
+                          {paidThrough && (
+                            <button
+                              type="button"
+                              onClick={() => onPeriodChange(paidThrough.bulan, paidThrough.tahun)}
+                              className="block mt-1 text-[10px] font-semibold text-emerald-700 hover:underline"
+                            >
+                              Bayar s.d. {formatPeriode(paidThrough.bulan, paidThrough.tahun)}
+                            </button>
+                          )}
+                          {hasPastArrears && firstArrear && (
+                            <button
+                              type="button"
+                              onClick={() => onPeriodChange(firstArrear.bulan, firstArrear.tahun)}
+                              className="block mt-1 text-[10px] font-semibold text-red-700 hover:underline"
+                            >
+                              Menunggak {totalUnpaidMonths} bln ({formatPeriode(firstArrear.bulan, firstArrear.tahun)})
+                            </button>
+                          )}
                           {paidDifferentPeriod && lastPay && (
                             <button
                               type="button"

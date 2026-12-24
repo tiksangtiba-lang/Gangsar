@@ -69,24 +69,43 @@ export function ToastContainer({
   );
 }
 
-export function StatusBadge({ status }: { status: PaymentStatus | AdminStatus | 'Aktif' | 'Nonaktif' }) {
+export function StatusBadge({
+  status,
+  label,
+  tone,
+}: {
+  status: PaymentStatus | AdminStatus | 'Aktif' | 'Nonaktif';
+  label?: string;
+  tone?: 'emerald' | 'amber' | 'red' | 'slate';
+}) {
+  const toneMap: Record<string, string> = {
+    emerald: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+    amber: 'bg-amber-50 text-amber-800 border-amber-200',
+    red: 'bg-red-50 text-red-700 border-red-200',
+    slate: 'bg-slate-100 text-slate-600 border-slate-200',
+  };
   const map: Record<string, string> = {
-    Lunas: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-    Aktif: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-    'Belum Bayar': 'bg-red-50 text-red-700 border-red-200',
-    Sebagian: 'bg-amber-50 text-amber-800 border-amber-200',
-    Nonaktif: 'bg-slate-100 text-slate-600 border-slate-200',
+    Lunas: toneMap.emerald,
+    Aktif: toneMap.emerald,
+    'Belum Bayar': toneMap.red,
+    Sebagian: toneMap.amber,
+    Nonaktif: toneMap.slate,
   };
 
-  const label = status === 'Lunas' ? 'Sudah Bayar' : status;
+  const defaultLabel =
+    status === 'Lunas'
+      ? 'Sudah Bayar'
+      : status === 'Belum Bayar'
+        ? 'Belum Lunas'
+        : status;
 
   return (
     <span
       className={`inline-flex items-center px-2.5 py-0.5 rounded-md border text-xs font-semibold whitespace-nowrap ${
-        map[status] || map.Nonaktif
+        (tone && toneMap[tone]) || map[status] || map.Nonaktif
       }`}
     >
-      {label}
+      {label || defaultLabel}
     </span>
   );
 }

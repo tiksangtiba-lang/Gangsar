@@ -470,8 +470,6 @@ export default function App() {
         onClose={() => setQuickPayCustomer(null)}
         onSubmit={async (payload) => {
           const saved = await handleQuickPaySubmit(payload);
-          setSelectedBulan(Number(saved.periode_bulan));
-          setSelectedTahun(Number(saved.periode_tahun));
           setQuickPayCustomer(null);
           setReceiptPayment(saved);
         }}
