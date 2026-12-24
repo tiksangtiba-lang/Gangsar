@@ -109,6 +109,8 @@ body {
     padding: 0 !important;
     width: 100% !important;
     max-width: none !important;
+    max-height: none !important;
+    overflow: visible !important;
   }
 }
 
