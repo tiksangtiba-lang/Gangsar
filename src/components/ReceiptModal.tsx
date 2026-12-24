@@ -12,6 +12,7 @@ import {
 interface ReceiptModalProps {
   open: boolean;
   payment: Pembayaran | null;
+  batchPayments?: Pembayaran[];
   customer?: Pelanggan | null;
   totalPaidPeriod?: number;
   pengaturan: Pengaturan;
@@ -21,6 +22,7 @@ interface ReceiptModalProps {
 export function ReceiptModal({
   open,
   payment,
+  batchPayments,
   customer,
   totalPaidPeriod,
   pengaturan,
@@ -37,9 +39,63 @@ export function ReceiptModal({
 
   if (!open || !payment) return null;
 
-  const totalPaid = typeof totalPaidPeriod === 'number' ? totalPaidPeriod : payment.nominal_pembayaran;
-  const statusLabel = totalPaid >= payment.nominal_tagihan ? 'LUNAS' : 'SEBAGIAN';
-  const waText = buildReceiptText(payment, statusLabel, pengaturan);
+  const isBatch = Boolean(batchPayments && batchPayments.length > 1);
+  const items = isBatch ? batchPayments! : [payment];
+  const first = items[0];
+  const last = items[items.length - 1];
+
+  const totalAmount = isBatch
+    ? items.reduce((s, p) => s + (Number(p.nominal_pembayaran) || 0), 0)
+    : payment.nominal_pembayaran;
+  const totalTagihanBatch = isBatch
+    ? items.reduce((s, p) => s + (Number(p.nominal_tagihan) || 0), 0)
+    : payment.nominal_tagihan;
+
+  const totalPaid = isBatch
+    ? totalAmount
+    : typeof totalPaidPeriod === 'number'
+      ? totalPaidPeriod
+      : payment.nominal_pembayaran;
+  const statusLabel = totalPaid >= totalTagihanBatch ? 'LUNAS' : 'SEBAGIAN';
+
+  const trxDisplay = isBatch
+    ? `${first.id_transaksi} – ${last.id_transaksi}`
+    : payment.id_transaksi;
+  const periodeDisplay = isBatch
+    ? `${formatPeriode(first.periode_bulan, first.periode_tahun)} s.d. ${formatPeriode(last.periode_bulan, last.periode_tahun)} (${items.length} bln)`
+    : formatPeriode(payment.periode_bulan, payment.periode_tahun);
+
+  const syntheticForExport: Pembayaran = isBatch
+    ? {
+        ...first,
+        id_transaksi: trxDisplay,
+        nominal_tagihan: totalTagihanBatch,
+        nominal_pembayaran: totalAmount,
+        catatan:
+          payment.catatan ||
+          `Pembayaran ${items.length} bulan: ${items.map((i) => formatPeriode(i.periode_bulan, i.periode_tahun)).join(', ')}`,
+      }
+    : payment;
+
+  const waText = isBatch
+    ? [
+        (pengaturan.nama_usaha || 'GANGSAR NET').toUpperCase(),
+        'BUKTI PEMBAYARAN WIFI',
+        '------------------------------',
+        `Nomor Transaksi: ${trxDisplay}`,
+        `Nama Pelanggan: ${first.nama_pelanggan}`,
+        `Nomor Port: ${first.nomor_port}`,
+        `Periode: ${periodeDisplay}`,
+        `Total Dibayar: ${formatRupiah(totalAmount)}`,
+        `Tanggal: ${first.tanggal_pembayaran}`,
+        `Waktu: ${first.waktu_pembayaran}`,
+        `Metode: ${first.metode_pembayaran}`,
+        `Penerima: ${first.nama_penerima}`,
+        `Status: ${statusLabel}`,
+        '------------------------------',
+        pengaturan.catatan_kuitansi || 'Terima kasih telah menggunakan layanan Gangsar NET.',
+      ].join('\n')
+    : buildReceiptText(payment, statusLabel, pengaturan);
   const waUrl = buildWhatsappShareUrl(customer?.nomor_whatsapp || '', waText);
 
   const handlePrint = () => {
@@ -47,7 +103,7 @@ export function ReceiptModal({
   };
 
   const handleSavePdf = () => {
-    exportReceiptPdf(payment, statusLabel, pengaturan);
+    exportReceiptPdf(syntheticForExport, statusLabel, pengaturan);
   };
 
   return (
@@ -62,7 +118,9 @@ export function ReceiptModal({
       <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl w-full max-w-md max-h-[calc(100vh-1.5rem)] flex flex-col overflow-hidden print-area">
         {/* Pinned Header Bar (hidden on print) */}
         <div className="shrink-0 flex items-center justify-between px-5 py-3 border-b border-slate-200 bg-slate-50 no-print">
-          <span className="text-sm font-bold text-[#0B1F44]">Bukti Pembayaran WiFi</span>
+          <span className="text-sm font-bold text-[#0B1F44]">
+            {isBatch ? `Bukti Pembayaran (${items.length} Bulan)` : 'Bukti Pembayaran WiFi'}
+          </span>
           <button
             type="button"
             onClick={onClose}
@@ -96,15 +154,15 @@ export function ReceiptModal({
 
             <div className="px-5 py-2.5 bg-white divide-y divide-slate-100 text-sm">
               {[
-                { label: 'Nomor Transaksi', value: payment.id_transaksi, mono: true },
-                { label: 'Nama Pelanggan', value: payment.nama_pelanggan },
-                { label: 'Nomor Port', value: payment.nomor_port, mono: true },
-                { label: 'Periode', value: formatPeriode(payment.periode_bulan, payment.periode_tahun) },
-                { label: 'Nominal', value: formatRupiah(payment.nominal_pembayaran), mono: true, bold: true },
-                { label: 'Tanggal', value: payment.tanggal_pembayaran, mono: true },
-                { label: 'Waktu', value: payment.waktu_pembayaran, mono: true },
-                { label: 'Metode', value: payment.metode_pembayaran },
-                { label: 'Penerima', value: payment.nama_penerima },
+                { label: 'Nomor Transaksi', value: trxDisplay, mono: true },
+                { label: 'Nama Pelanggan', value: first.nama_pelanggan },
+                { label: 'Nomor Port', value: first.nomor_port, mono: true },
+                { label: 'Periode', value: periodeDisplay },
+                { label: isBatch ? 'Total Dibayar' : 'Nominal', value: formatRupiah(totalAmount), mono: true, bold: true },
+                { label: 'Tanggal', value: first.tanggal_pembayaran, mono: true },
+                { label: 'Waktu', value: first.waktu_pembayaran, mono: true },
+                { label: 'Metode', value: first.metode_pembayaran },
+                { label: 'Penerima', value: first.nama_penerima },
               ].map((row) => (
                 <div key={row.label} className="flex items-center justify-between gap-4 py-2">
                   <span className="text-slate-500 text-xs">{row.label}</span>
@@ -117,6 +175,23 @@ export function ReceiptModal({
                   </span>
                 </div>
               ))}
+
+              {isBatch && (
+                <div className="py-2 space-y-1">
+                  <div className="text-[11px] font-semibold text-slate-500 mb-1">Rincian per Bulan</div>
+                  {items.map((tx) => (
+                    <div key={tx.id_transaksi} className="flex items-center justify-between text-[11px] text-slate-700">
+                      <span>
+                        <span className="font-mono text-slate-400 mr-1.5">{tx.id_transaksi}</span>
+                        {formatPeriode(tx.periode_bulan, tx.periode_tahun)}
+                      </span>
+                      <span className="font-mono tabular-nums font-semibold">
+                        {formatRupiah(tx.nominal_pembayaran)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
 
               <div className="flex items-center justify-between gap-4 py-2.5">
                 <span className="text-slate-500 text-xs">Status</span>
@@ -131,10 +206,10 @@ export function ReceiptModal({
                 </span>
               </div>
 
-              {payment.catatan && (
+              {first.catatan && (
                 <div className="py-2 text-xs text-slate-500">
                   <span className="font-semibold text-slate-700">Catatan: </span>
-                  {payment.catatan}
+                  {first.catatan}
                 </div>
               )}
             </div>

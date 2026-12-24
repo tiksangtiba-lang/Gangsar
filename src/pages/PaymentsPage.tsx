@@ -1,11 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Loader2, Receipt, Search } from 'lucide-react';
+import { AlertTriangle, CalendarRange, CheckCircle2, Loader2, Receipt, Search } from 'lucide-react';
 import type { AppSnapshot, PaymentMethod, Pelanggan, Pembayaran } from '../types';
+import type { BatchPayPayload, SinglePayPayload } from '../components/PaymentModal';
 import {
+  buildPeriodRange,
   formatPeriode,
   formatRupiah,
   getWibCurrent,
   NAMA_BULAN,
+  NAMA_BULAN_SINGKAT,
 } from '../utils/format';
 import { StatusBadge } from '../components/UiPrimitives';
 
@@ -13,20 +16,9 @@ interface PaymentsPageProps {
   data: AppSnapshot;
   selectedBulan: number;
   selectedTahun: number;
-  onSubmitPayment: (payload: {
-    id_pelanggan: string;
-    periode_bulan: number;
-    periode_tahun: number;
-    nominal_tagihan: number;
-    nominal_pembayaran: number;
-    metode_pembayaran: PaymentMethod;
-    nama_penerima: string;
-    email_penerima: string;
-    catatan: string;
-    idempotencyKey: string;
-    confirmExtra: boolean;
-  }) => Promise<Pembayaran>;
-  onViewReceipt: (payment: Pembayaran) => void;
+  onSubmitPayment: (payload: SinglePayPayload) => Promise<Pembayaran>;
+  onSubmitBatchPayment: (payload: BatchPayPayload) => Promise<Pembayaran[]>;
+  onViewReceipt: (payment: Pembayaran, batch?: Pembayaran[]) => void;
 }
 
 const METHODS: PaymentMethod[] = ['Tunai', 'Transfer Bank', 'E-Wallet', 'Lainnya'];
@@ -40,15 +32,21 @@ export function PaymentsPage({
   selectedBulan,
   selectedTahun,
   onSubmitPayment,
+  onSubmitBatchPayment,
   onViewReceipt,
 }: PaymentsPageProps) {
   const wibNow = getWibCurrent();
   const [customerSearch, setCustomerSearch] = useState('');
   const [selectedId, setSelectedId] = useState('');
+  const [mode, setMode] = useState<'single' | 'range'>('single');
   const [bulan, setBulan] = useState(selectedBulan);
   const [tahun, setTahun] = useState(selectedTahun);
+  const [endBulan, setEndBulan] = useState(selectedBulan === 12 ? 1 : selectedBulan + 1);
+  const [endTahun, setEndTahun] = useState(selectedBulan === 12 ? selectedTahun + 1 : selectedTahun);
+  const [skipAlreadyPaid, setSkipAlreadyPaid] = useState(true);
   const [nominalTagihan, setNominalTagihan] = useState(0);
   const [nominalPembayaran, setNominalPembayaran] = useState(0);
+
   const activeAdmins = useMemo(() => {
     const active = data.admin.filter((a) => a.status_admin === 'Aktif');
     if (active.length === 0) return [data.currentAdmin];
@@ -66,7 +64,7 @@ export function PaymentsPage({
 
   const years = useMemo(() => {
     const base = data.serverTimeWib.tahun;
-    return [base - 2, base - 1, base, base + 1];
+    return [base - 2, base - 1, base, base + 1, base + 2];
   }, [data.serverTimeWib.tahun]);
 
   const activeCustomers = useMemo(() => {
@@ -92,7 +90,7 @@ export function PaymentsPage({
     return data.pembayaran
       .filter(
         (p) =>
-          p.id_pelanggan === selectedCustomer.id_pelanggan &&
+          String(p.id_pelanggan).trim() === String(selectedCustomer.id_pelanggan).trim() &&
           Number(p.periode_bulan) === bulan &&
           Number(p.periode_tahun) === tahun
       )
@@ -110,8 +108,43 @@ export function PaymentsPage({
     }
   }, [selectedCustomer, bulan, tahun, paidInPeriod]);
 
+  const rangePreview = useMemo(() => {
+    if (mode !== 'range' || !selectedCustomer) return [];
+    const list = buildPeriodRange(bulan, tahun, endBulan, endTahun, 24);
+    const custKey = String(selectedCustomer.id_pelanggan).trim();
+    return list.map((p) => {
+      const paid = data.pembayaran
+        .filter(
+          (tx) =>
+            String(tx.id_pelanggan).trim() === custKey &&
+            Number(tx.periode_bulan) === p.bulan &&
+            Number(tx.periode_tahun) === p.tahun
+        )
+        .reduce((s, tx) => s + (Number(tx.nominal_pembayaran) || 0), 0);
+      const lunas = nominalTagihan > 0 && paid >= nominalTagihan;
+      const remaining = Math.max(0, nominalTagihan - paid);
+      return {
+        ...p,
+        paid,
+        lunas,
+        payNow: lunas ? (skipAlreadyPaid ? 0 : nominalTagihan) : remaining > 0 ? remaining : nominalTagihan,
+      };
+    });
+  }, [mode, selectedCustomer, bulan, tahun, endBulan, endTahun, data.pembayaran, nominalTagihan, skipAlreadyPaid]);
+
+  const payableRangeItems = useMemo(
+    () => rangePreview.filter((item) => item.payNow > 0),
+    [rangePreview]
+  );
+  const rangeTotalPay = useMemo(
+    () => payableRangeItems.reduce((s, item) => s + item.payNow, 0),
+    [payableRangeItems]
+  );
+  const rangeInvalid = mode === 'range' && selectedCustomer !== null && rangePreview.length === 0;
+  const rangeSkippedCount = rangePreview.filter((i) => i.lunas && skipAlreadyPaid).length;
+
   const isAlreadyLunas =
-    selectedCustomer !== null && nominalTagihan > 0 && paidInPeriod >= nominalTagihan;
+    mode === 'single' && selectedCustomer !== null && nominalTagihan > 0 && paidInPeriod >= nominalTagihan;
 
   const recentPayments = useMemo(
     () => [...data.pembayaran].sort((a, b) => b.id_transaksi.localeCompare(a.id_transaksi)).slice(0, 6),
@@ -122,6 +155,50 @@ export function PaymentsPage({
     e.preventDefault();
     if (!selectedCustomer || isSubmitting) return;
     setError(null);
+
+    const selectedReceiver =
+      activeAdmins.find((a) => a.email_admin === receiverEmail) || data.currentAdmin;
+
+    if (mode === 'range') {
+      if (rangeInvalid) {
+        setError('Periode akhir tidak boleh lebih awal dari periode awal.');
+        return;
+      }
+      if (payableRangeItems.length === 0) {
+        setError('Semua bulan pada rentang tersebut sudah lunas. Nonaktifkan opsi lewati jika ingin mencatat pembayaran tambahan.');
+        return;
+      }
+      setIsSubmitting(true);
+      try {
+        const savedList = await onSubmitBatchPayment({
+          id_pelanggan: selectedCustomer.id_pelanggan,
+          periods: payableRangeItems.map((item) => ({
+            periode_bulan: item.bulan,
+            periode_tahun: item.tahun,
+            nominal_pembayaran: item.payNow,
+          })),
+          nominal_tagihan: nominalTagihan,
+          metode_pembayaran: metode,
+          nama_penerima: selectedReceiver.nama_admin,
+          email_penerima: selectedReceiver.email_admin,
+          catatan: catatan.trim(),
+          idempotencyKey: idempotencyKeyRef.current,
+          skipAlreadyPaid,
+          confirmExtra: !skipAlreadyPaid,
+        });
+        idempotencyKeyRef.current = makeIdempotencyKey();
+        setCatatan('');
+        setConfirmExtra(false);
+        if (savedList.length > 0) {
+          onViewReceipt(savedList[0], savedList);
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Gagal menyimpan pembayaran rentang.');
+      } finally {
+        setIsSubmitting(false);
+      }
+      return;
+    }
 
     if (nominalPembayaran <= 0) {
       setError('Nominal pembayaran harus lebih dari Rp0.');
@@ -137,8 +214,6 @@ export function PaymentsPage({
 
     setIsSubmitting(true);
     try {
-      const selectedReceiver =
-        activeAdmins.find((a) => a.email_admin === receiverEmail) || data.currentAdmin;
       const saved = await onSubmitPayment({
         id_pelanggan: selectedCustomer.id_pelanggan,
         periode_bulan: bulan,
@@ -170,7 +245,7 @@ export function PaymentsPage({
           Pembayaran Tagihan
         </h1>
         <p className="text-sm text-slate-500 mt-0.5">
-          Tanggal dan jam transaksi otomatis dicatat oleh server dalam zona waktu WIB (DD-MM-YYYY)
+          Mendukung pembayaran 1 bulan maupun rentang beberapa bulan sekaligus dalam zona waktu WIB
         </p>
       </div>
 
@@ -180,11 +255,44 @@ export function PaymentsPage({
           onSubmit={handleSubmit}
           className="xl:col-span-2 bg-white border border-slate-200 rounded-2xl p-6 space-y-5"
         >
-          <div>
-            <h2 className="text-base font-bold text-[#0B1F44]">Formulir Pencatatan Pembayaran</h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              ID Transaksi dibuat otomatis (TRX-XXXXXX) dan mencegah duplikasi klik ganda.
-            </p>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-bold text-[#0B1F44]">Formulir Pencatatan Pembayaran</h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                ID Transaksi dibuat otomatis (TRX-XXXXXX) untuk setiap bulan yang dibayar.
+              </p>
+            </div>
+            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('single');
+                  setError(null);
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all whitespace-nowrap ${
+                  mode === 'single'
+                    ? 'bg-white text-[#0B1F44] shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                1 Bulan
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('range');
+                  setError(null);
+                }}
+                className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all whitespace-nowrap ${
+                  mode === 'range'
+                    ? 'bg-[#1D6FEB] text-white shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <CalendarRange className="w-3.5 h-3.5" />
+                Rentang Bulan
+              </button>
+            </div>
           </div>
 
           {/* Search & Select Customer */}
@@ -233,7 +341,7 @@ export function PaymentsPage({
                 <div className="font-semibold text-[#0B1F44] mt-0.5">{selectedCustomer.paket_wifi}</div>
               </div>
               <div>
-                <div className="text-slate-500">Status Periode</div>
+                <div className="text-slate-500">Status {NAMA_BULAN_SINGKAT[bulan - 1]} {tahun}</div>
                 <div className="mt-0.5">
                   <StatusBadge
                     status={
@@ -252,38 +360,147 @@ export function PaymentsPage({
           )}
 
           {/* Period */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">Periode Bulan</label>
-              <select
-                value={bulan}
-                onChange={(e) => setBulan(Number(e.target.value))}
-                className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm bg-white"
-              >
-                {NAMA_BULAN.map((nama, idx) => (
-                  <option key={nama} value={idx + 1}>
-                    {nama}
-                  </option>
-                ))}
-              </select>
+          {mode === 'single' ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">Periode Bulan</label>
+                <select
+                  value={bulan}
+                  onChange={(e) => setBulan(Number(e.target.value))}
+                  className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm bg-white"
+                >
+                  {NAMA_BULAN.map((nama, idx) => (
+                    <option key={nama} value={idx + 1}>
+                      {nama}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">Periode Tahun</label>
+                <select
+                  value={tahun}
+                  onChange={(e) => setTahun(Number(e.target.value))}
+                  className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm bg-white font-mono tabular-nums"
+                >
+                  {years.map((y) => (
+                    <option key={y} value={y}>
+                      {y}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">Periode Tahun</label>
-              <select
-                value={tahun}
-                onChange={(e) => setTahun(Number(e.target.value))}
-                className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm bg-white font-mono tabular-nums"
-              >
-                {years.map((y) => (
-                  <option key={y} value={y}>
-                    {y}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
+          ) : (
+            <div className="space-y-3 p-4 rounded-xl border border-blue-200 bg-blue-50/40">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">Dari Periode</label>
+                  <div className="flex gap-2">
+                    <select
+                      value={bulan}
+                      onChange={(e) => setBulan(Number(e.target.value))}
+                      className="flex-1 min-w-0 px-3 py-2.5 rounded-lg border border-slate-300 text-sm bg-white"
+                    >
+                      {NAMA_BULAN.map((nama, idx) => (
+                        <option key={nama} value={idx + 1}>
+                          {nama}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={tahun}
+                      onChange={(e) => setTahun(Number(e.target.value))}
+                      className="w-24 px-2.5 py-2.5 rounded-lg border border-slate-300 text-sm bg-white font-mono tabular-nums"
+                    >
+                      {years.map((y) => (
+                        <option key={y} value={y}>
+                          {y}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">Sampai Periode</label>
+                  <div className="flex gap-2">
+                    <select
+                      value={endBulan}
+                      onChange={(e) => setEndBulan(Number(e.target.value))}
+                      className="flex-1 min-w-0 px-3 py-2.5 rounded-lg border border-slate-300 text-sm bg-white"
+                    >
+                      {NAMA_BULAN.map((nama, idx) => (
+                        <option key={nama} value={idx + 1}>
+                          {nama}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={endTahun}
+                      onChange={(e) => setEndTahun(Number(e.target.value))}
+                      className="w-24 px-2.5 py-2.5 rounded-lg border border-slate-300 text-sm bg-white font-mono tabular-nums"
+                    >
+                      {years.map((y) => (
+                        <option key={y} value={y}>
+                          {y}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </div>
 
-          {/* Warning if already paid */}
+              {selectedCustomer && (
+                rangeInvalid ? (
+                  <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                    Periode akhir harus sama atau lebih besar dari periode awal.
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex flex-wrap gap-1.5">
+                      {rangePreview.map((item) => (
+                        <span
+                          key={`${item.tahun}-${item.bulan}`}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold border ${
+                            item.lunas
+                              ? 'bg-emerald-50 border-emerald-200 text-emerald-700 line-through decoration-emerald-400'
+                              : item.paid > 0
+                                ? 'bg-amber-50 border-amber-200 text-amber-800'
+                                : 'bg-white border-blue-200 text-[#0B1F44]'
+                          }`}
+                        >
+                          {NAMA_BULAN_SINGKAT[item.bulan - 1]} {item.tahun}
+                          {item.lunas && ' (Lunas)'}
+                        </span>
+                      ))}
+                    </div>
+                    <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={skipAlreadyPaid}
+                        onChange={(e) => setSkipAlreadyPaid(e.target.checked)}
+                        className="rounded border-slate-300 text-[#1D6FEB]"
+                      />
+                      <span>
+                        Lewati bulan yang sudah lunas
+                        {rangeSkippedCount > 0 ? ` (${rangeSkippedCount} bulan dilewati)` : ''}
+                      </span>
+                    </label>
+                    <div className="flex items-center justify-between pt-2.5 border-t border-blue-200/70 text-sm">
+                      <span className="text-slate-600">
+                        Akan dicatat: <strong className="text-[#0B1F44]">{payableRangeItems.length} bulan</strong>
+                      </span>
+                      <span className="font-mono tabular-nums font-extrabold text-[#0B1F44]">
+                        Total {formatRupiah(rangeTotalPay)}
+                      </span>
+                    </div>
+                  </>
+                )
+              )}
+            </div>
+          )}
+
+          {/* Warning if already paid (Single Mode) */}
           {isAlreadyLunas && (
             <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-2">
               <div className="flex items-start gap-2">
@@ -308,34 +525,63 @@ export function PaymentsPage({
           )}
 
           {/* Amounts */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                Nominal Tagihan (Rp) *
-              </label>
-              <input
-                type="number"
-                min={1}
-                required
-                value={nominalTagihan}
-                onChange={(e) => setNominalTagihan(Number(e.target.value))}
-                className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#1D6FEB]/30"
-              />
+          {mode === 'single' ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Nominal Tagihan (Rp) *
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  required
+                  value={nominalTagihan}
+                  onChange={(e) => setNominalTagihan(Number(e.target.value))}
+                  className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#1D6FEB]/30"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Nominal Pembayaran (Rp) *
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  required
+                  value={nominalPembayaran}
+                  onChange={(e) => setNominalPembayaran(Number(e.target.value))}
+                  className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#1D6FEB]/30"
+                />
+              </div>
             </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                Nominal Pembayaran (Rp) *
-              </label>
-              <input
-                type="number"
-                min={1}
-                required
-                value={nominalPembayaran}
-                onChange={(e) => setNominalPembayaran(Number(e.target.value))}
-                className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#1D6FEB]/30"
-              />
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Tarif per Bulan (Rp) *
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  required
+                  value={nominalTagihan}
+                  onChange={(e) => setNominalTagihan(Number(e.target.value))}
+                  className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#1D6FEB]/30"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Total Pembayaran (Otomatis)
+                </label>
+                <input
+                  type="text"
+                  disabled
+                  value={formatRupiah(rangeTotalPay)}
+                  className="w-full px-3 py-2.5 rounded-lg border border-slate-200 bg-slate-100 text-[#0B1F44] font-bold text-sm font-mono tabular-nums"
+                />
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Date, Time, Method, Receiver */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -420,7 +666,11 @@ export function PaymentsPage({
           <div className="flex justify-end">
             <button
               type="submit"
-              disabled={isSubmitting || !selectedCustomer}
+              disabled={
+                isSubmitting ||
+                !selectedCustomer ||
+                (mode === 'range' && (rangeInvalid || payableRangeItems.length === 0))
+              }
               className="inline-flex items-center gap-2 px-6 py-2.5 rounded-lg bg-[#1D6FEB] hover:bg-[#1558C0] text-white text-sm font-semibold transition-colors disabled:opacity-50"
             >
               {isSubmitting ? (
@@ -428,7 +678,11 @@ export function PaymentsPage({
               ) : (
                 <CheckCircle2 className="w-4 h-4" />
               )}
-              {isSubmitting ? 'Menyimpan ke Spreadsheet...' : 'Simpan Pembayaran'}
+              {isSubmitting
+                ? 'Menyimpan ke Spreadsheet...'
+                : mode === 'range'
+                  ? `Simpan ${payableRangeItems.length} Bulan Pembayaran`
+                  : 'Simpan Pembayaran'}
             </button>
           </div>
         </form>

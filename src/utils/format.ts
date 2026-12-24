@@ -49,6 +49,33 @@ export function formatPeriode(bulan: number, tahun: number): string {
   return `${nama} ${tahun}`;
 }
 
+export interface PeriodItem {
+  bulan: number;
+  tahun: number;
+}
+
+export function buildPeriodRange(
+  startBulan: number,
+  startTahun: number,
+  endBulan: number,
+  endTahun: number,
+  maxMonths = 24
+): PeriodItem[] {
+  const startIdx = startTahun * 12 + (startBulan - 1);
+  const endIdx = endTahun * 12 + (endBulan - 1);
+  if (endIdx < startIdx) return [];
+  const count = Math.min(maxMonths, endIdx - startIdx + 1);
+  const list: PeriodItem[] = [];
+  for (let i = 0; i < count; i++) {
+    const idx = startIdx + i;
+    list.push({
+      bulan: (idx % 12) + 1,
+      tahun: Math.floor(idx / 12),
+    });
+  }
+  return list;
+}
+
 export function getWibCurrent() {
   const formatter = new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Asia/Jakarta',

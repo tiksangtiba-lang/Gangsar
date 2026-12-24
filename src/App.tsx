@@ -49,6 +49,7 @@ export default function App() {
   // Shared Modals
   const [quickPayCustomer, setQuickPayCustomer] = useState<Pelanggan | null>(null);
   const [receiptPayment, setReceiptPayment] = useState<Pembayaran | null>(null);
+  const [receiptBatch, setReceiptBatch] = useState<Pembayaran[]>([]);
 
   // Toasts
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -210,6 +211,22 @@ export default function App() {
       if (!prev) return prev;
       const exists = prev.pembayaran.some((p) => p.id_transaksi === res.data.id_transaksi);
       return exists ? prev : { ...prev, pembayaran: [...prev.pembayaran, res.data] };
+    });
+    pushToast('success', res.message);
+    void loadSnapshot(sessionToken, { silent: true });
+    return res.data;
+  };
+
+  const handleBatchPaySubmit = async (
+    payload: Parameters<typeof api.createBatchPayment>[1]
+  ): Promise<Pembayaran[]> => {
+    if (!sessionToken) throw new Error('Sesi berakhir.');
+    const res = await api.createBatchPayment(sessionToken, payload);
+    setData((prev) => {
+      if (!prev) return prev;
+      const existingIds = new Set(prev.pembayaran.map((p) => p.id_transaksi));
+      const newOnes = res.data.filter((p) => !existingIds.has(p.id_transaksi));
+      return newOnes.length > 0 ? { ...prev, pembayaran: [...prev.pembayaran, ...newOnes] } : prev;
     });
     pushToast('success', res.message);
     void loadSnapshot(sessionToken, { silent: true });
@@ -400,7 +417,11 @@ export default function App() {
             selectedBulan={selectedBulan}
             selectedTahun={selectedTahun}
             onSubmitPayment={handleQuickPaySubmit}
-            onViewReceipt={(pay) => setReceiptPayment(pay)}
+            onSubmitBatchPayment={handleBatchPaySubmit}
+            onViewReceipt={(pay, batch) => {
+              setReceiptBatch(batch && batch.length > 1 ? batch : []);
+              setReceiptPayment(pay);
+            }}
           />
         )}
 
@@ -471,7 +492,16 @@ export default function App() {
         onSubmit={async (payload) => {
           const saved = await handleQuickPaySubmit(payload);
           setQuickPayCustomer(null);
+          setReceiptBatch([]);
           setReceiptPayment(saved);
+        }}
+        onSubmitBatch={async (payload) => {
+          const savedList = await handleBatchPaySubmit(payload);
+          setQuickPayCustomer(null);
+          if (savedList.length > 0) {
+            setReceiptBatch(savedList.length > 1 ? savedList : []);
+            setReceiptPayment(savedList[0]);
+          }
         }}
       />
 
@@ -479,10 +509,14 @@ export default function App() {
       <ReceiptModal
         open={Boolean(receiptPayment)}
         payment={receiptPayment}
+        batchPayments={receiptBatch.length > 1 ? receiptBatch : undefined}
         customer={receiptContext.customer}
         totalPaidPeriod={receiptContext.totalPaid}
         pengaturan={data.pengaturan}
-        onClose={() => setReceiptPayment(null)}
+        onClose={() => {
+          setReceiptPayment(null);
+          setReceiptBatch([]);
+        }}
       />
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />

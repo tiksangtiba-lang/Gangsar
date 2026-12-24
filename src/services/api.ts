@@ -215,6 +215,34 @@ export const api = {
       { method: 'POST', body: JSON.stringify(payload) }
     ),
 
+  createBatchPayment: (
+    sessionToken: string,
+    payload: {
+      id_pelanggan: string;
+      periods: Array<{
+        periode_bulan: number;
+        periode_tahun: number;
+        nominal_pembayaran: number;
+      }>;
+      nominal_tagihan: number;
+      metode_pembayaran: PaymentMethod;
+      nama_penerima?: string;
+      email_penerima?: string;
+      catatan: string;
+      idempotencyKey: string;
+      skipAlreadyPaid?: boolean;
+      confirmExtra?: boolean;
+    }
+  ) =>
+    request<{
+      data: Pembayaran[];
+      skippedPeriods: Array<{ periode_bulan: number; periode_tahun: number }>;
+      message: string;
+    }>('/api/pembayaran/batch', sessionToken, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   correctPayment: (
     sessionToken: string,
     idTransaksi: string,

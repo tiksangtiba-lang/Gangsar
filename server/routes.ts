@@ -969,6 +969,297 @@ apiRouter.post('/pembayaran', requireSheetsAccess, async (req, res) => {
   }
 });
 
+const batchPembayaranSchema = z.object({
+  id_pelanggan: z.string().trim().min(1, 'Pelanggan wajib dipilih.'),
+  periods: z
+    .array(
+      z.object({
+        periode_bulan: z.coerce.number().int().min(1).max(12),
+        periode_tahun: z.coerce.number().int().min(2020).max(2100),
+        nominal_pembayaran: z.coerce.number().min(1, 'Nominal pembayaran harus lebih dari 0.').max(100000000),
+      })
+    )
+    .min(1, 'Pilih minimal 1 periode bulan.')
+    .max(24, 'Maksimal 24 bulan dalam sekali pembayaran rentang.'),
+  nominal_tagihan: z.coerce.number().min(1, 'Nominal tagihan harus lebih dari 0.').max(100000000),
+  metode_pembayaran: z.enum(['Tunai', 'Transfer Bank', 'E-Wallet', 'Lainnya']),
+  nama_penerima: z.string().trim().max(120).optional(),
+  email_penerima: z.string().trim().max(160).optional(),
+  catatan: z.string().trim().max(500).optional().default(''),
+  idempotencyKey: z.string().trim().min(8).max(120).optional(),
+  skipAlreadyPaid: z.boolean().optional().default(true),
+  confirmExtra: z.boolean().optional().default(false),
+});
+
+apiRouter.post('/pembayaran/batch', requireSheetsAccess, async (req, res) => {
+  try {
+    pruneIdempotency();
+    const input = batchPembayaranSchema.parse(req.body);
+    const { spreadsheetId, sheetsToken, admin, authMode } = req.auth!;
+
+    const idemScope = authMode === 'apps_script' ? 'apps_script' : spreadsheetId;
+    const idemKey = input.idempotencyKey ? `${idemScope}:batch:${input.idempotencyKey}` : null;
+    if (idemKey && idempotencyStore.has(idemKey)) {
+      res.json(idempotencyStore.get(idemKey)!.payload);
+      return;
+    }
+
+    // Deduplicate periods keeping chronological order
+    const seenPeriods = new Set<string>();
+    const uniquePeriods = input.periods
+      .filter((p) => {
+        const k = `${p.periode_tahun}-${p.periode_bulan}`;
+        if (seenPeriods.has(k)) return false;
+        seenPeriods.add(k);
+        return true;
+      })
+      .sort((a, b) => a.periode_tahun * 12 + a.periode_bulan - (b.periode_tahun * 12 + b.periode_bulan));
+
+    const firstP = uniquePeriods[0];
+    const lastP = uniquePeriods[uniquePeriods.length - 1];
+    const rangeTag =
+      uniquePeriods.length > 1
+        ? `[Rentang ${formatPeriodLabel(firstP.periode_bulan, firstP.periode_tahun)} s.d. ${formatPeriodLabel(lastP.periode_bulan, lastP.periode_tahun)}]`
+        : '';
+    const finalNote = [input.catatan, rangeTag].filter(Boolean).join(' ').trim();
+
+    if (authMode === 'apps_script') {
+      const snapshot = await callAppsScript<AppsScriptReadAllResponse>('readAll');
+      const customer = (snapshot.pelanggan || []).find((c) => c.id_pelanggan === input.id_pelanggan);
+      if (!customer) {
+        throw new SheetsApiError('Data pelanggan tidak ditemukan.', 404);
+      }
+
+      let receiver = {
+        email_admin: admin.email_admin,
+        nama_admin: admin.nama_admin,
+      };
+      const reqEmail = (input.email_penerima || '').toLowerCase().trim();
+      const reqName = (input.nama_penerima || '').trim();
+      if ((reqEmail && reqEmail !== admin.email_admin) || (reqName && reqName !== admin.nama_admin)) {
+        const matched = (snapshot.admin || []).find(
+          (a) =>
+            a.status_admin === 'Aktif' &&
+            ((reqEmail && a.email_admin.toLowerCase() === reqEmail) ||
+              (reqName && a.nama_admin.toLowerCase() === reqName.toLowerCase()))
+        );
+        if (!matched) {
+          throw new SheetsApiError('Penerima/penagih yang dipilih bukan admin aktif yang terdaftar.', 400);
+        }
+        receiver = {
+          email_admin: matched.email_admin,
+          nama_admin: matched.nama_admin,
+        };
+      }
+
+      const existingPayments = snapshot.pembayaran || [];
+      const createdList: PembayaranRow[] = [];
+      const skippedPeriods: Array<{ periode_bulan: number; periode_tahun: number }> = [];
+
+      for (const period of uniquePeriods) {
+        const alreadyPaid = existingPayments
+          .filter(
+            (p) =>
+              String(p.id_pelanggan).trim() === input.id_pelanggan &&
+              Number(p.periode_bulan) === period.periode_bulan &&
+              Number(p.periode_tahun) === period.periode_tahun
+          )
+          .reduce((sum, p) => sum + (Number(p.nominal_pembayaran) || 0), 0);
+
+        if (alreadyPaid >= input.nominal_tagihan && input.skipAlreadyPaid && !input.confirmExtra) {
+          skippedPeriods.push({
+            periode_bulan: period.periode_bulan,
+            periode_tahun: period.periode_tahun,
+          });
+          continue;
+        }
+
+        const singleRes = await callAppsScript<{
+          data: PembayaranRow;
+          totalPaidPeriod: number;
+          message: string;
+        }>(
+          'createPayment',
+          {
+            id_pelanggan: input.id_pelanggan,
+            periode_bulan: period.periode_bulan,
+            periode_tahun: period.periode_tahun,
+            nominal_tagihan: Math.round(input.nominal_tagihan),
+            nominal_pembayaran: Math.round(period.nominal_pembayaran),
+            metode_pembayaran: input.metode_pembayaran,
+            catatan: finalNote,
+            confirmExtra: input.confirmExtra,
+          },
+          receiver
+        );
+        createdList.push(singleRes.data);
+      }
+
+      if (createdList.length === 0) {
+        throw new SheetsApiError(
+          'Semua bulan pada rentang tersebut sudah berstatus LUNAS. Tidak ada transaksi baru yang ditambahkan.',
+          409
+        );
+      }
+
+      const payload = {
+        data: createdList,
+        skippedPeriods,
+        message:
+          skippedPeriods.length > 0
+            ? `${createdList.length} periode berhasil dibayar (${skippedPeriods.length} bulan yang sudah lunas dilewati).`
+            : `${createdList.length} periode pembayaran berhasil disimpan sekaligus.`,
+      };
+      if (idemKey) {
+        idempotencyStore.set(idemKey, { createdAt: Date.now(), payload });
+      }
+      res.status(201).json(payload);
+      return;
+    }
+
+    const result = await withSpreadsheetLock(spreadsheetId, async () => {
+      if (idemKey && idempotencyStore.has(idemKey)) {
+        return idempotencyStore.get(idemKey)!.payload;
+      }
+
+      const [custRows, payRows, adminRows] = await Promise.all([
+        readRawRows(spreadsheetId, 'PELANGGAN', sheetsToken),
+        readRawRows(spreadsheetId, 'PEMBAYARAN', sheetsToken),
+        readRawRows(spreadsheetId, 'ADMIN', sheetsToken),
+      ]);
+
+      const customer = custRows.find((r) => r[0] === input.id_pelanggan);
+      if (!customer) {
+        throw new SheetsApiError('Data pelanggan tidak ditemukan.', 404);
+      }
+
+      let receiver = {
+        email_admin: admin.email_admin,
+        nama_admin: admin.nama_admin,
+      };
+      const reqEmail = (input.email_penerima || '').toLowerCase().trim();
+      const reqName = (input.nama_penerima || '').trim();
+      if ((reqEmail && reqEmail !== admin.email_admin) || (reqName && reqName !== admin.nama_admin)) {
+        const matched = adminRows.find(
+          (r) =>
+            (r[3] || 'Aktif') === 'Aktif' &&
+            ((reqEmail && (r[2] || '').toLowerCase().trim() === reqEmail) ||
+              (reqName && (r[1] || '').trim().toLowerCase() === reqName.toLowerCase()))
+        );
+        if (!matched) {
+          throw new SheetsApiError('Penerima/penagih yang dipilih bukan admin aktif yang terdaftar.', 400);
+        }
+        receiver = {
+          email_admin: (matched[2] || '').toLowerCase().trim(),
+          nama_admin: (matched[1] || '').trim(),
+        };
+      }
+
+      const now = getWibNow();
+      let nextNum = extractMaxIdNumber(payRows.map((r) => r[0] || ''), 'TRX-');
+      const nama_pelanggan = customer[1] || '';
+      const nomor_port = normalizePort(customer[2] || '');
+
+      const rowsToAppend: Array<Array<string | number>> = [];
+      const createdList: PembayaranRow[] = [];
+      const skippedPeriods: Array<{ periode_bulan: number; periode_tahun: number }> = [];
+
+      for (const period of uniquePeriods) {
+        const alreadyPaid = payRows
+          .filter(
+            (p) =>
+              p[1] === input.id_pelanggan &&
+              toNumber(p[4]) === period.periode_bulan &&
+              toNumber(p[5]) === period.periode_tahun
+          )
+          .reduce((sum, p) => sum + toNumber(p[7]), 0);
+
+        if (alreadyPaid >= input.nominal_tagihan && input.skipAlreadyPaid && !input.confirmExtra) {
+          skippedPeriods.push({
+            periode_bulan: period.periode_bulan,
+            periode_tahun: period.periode_tahun,
+          });
+          continue;
+        }
+
+        nextNum += 1;
+        const id_transaksi = `TRX-${String(nextNum).padStart(6, '0')}`;
+        const nomTag = Math.round(input.nominal_tagihan);
+        const nomPay = Math.round(period.nominal_pembayaran);
+
+        rowsToAppend.push([
+          id_transaksi,
+          input.id_pelanggan,
+          nama_pelanggan,
+          nomor_port,
+          period.periode_bulan,
+          period.periode_tahun,
+          nomTag,
+          nomPay,
+          now.tanggal,
+          now.waktu,
+          input.metode_pembayaran,
+          receiver.nama_admin,
+          receiver.email_admin,
+          finalNote,
+          now.iso,
+        ]);
+
+        createdList.push({
+          id_transaksi,
+          id_pelanggan: input.id_pelanggan,
+          nama_pelanggan,
+          nomor_port,
+          periode_bulan: period.periode_bulan,
+          periode_tahun: period.periode_tahun,
+          nominal_tagihan: nomTag,
+          nominal_pembayaran: nomPay,
+          tanggal_pembayaran: now.tanggal,
+          waktu_pembayaran: now.waktu,
+          metode_pembayaran: input.metode_pembayaran,
+          nama_penerima: receiver.nama_admin,
+          email_penerima: receiver.email_admin,
+          catatan: finalNote,
+          created_at: now.iso,
+        });
+      }
+
+      if (createdList.length === 0) {
+        throw new SheetsApiError(
+          'Semua bulan pada rentang tersebut sudah berstatus LUNAS. Tidak ada transaksi baru yang ditambahkan.',
+          409
+        );
+      }
+
+      await appendRows(spreadsheetId, 'PEMBAYARAN', rowsToAppend, sheetsToken);
+      const totalAll = createdList.reduce((s, t) => s + t.nominal_pembayaran, 0);
+      await appendLog(spreadsheetId, sheetsToken, {
+        email_admin: receiver.email_admin,
+        nama_admin: receiver.nama_admin,
+        aktivitas: `Mencatat pembayaran rentang (${createdList.length} bulan)`,
+        data_terkait: `${createdList[0].id_transaksi}..${createdList[createdList.length - 1].id_transaksi} · ${nama_pelanggan} ${rangeTag} · Rp${totalAll.toLocaleString('id-ID')}`,
+      });
+
+      const payload = {
+        data: createdList,
+        skippedPeriods,
+        message:
+          skippedPeriods.length > 0
+            ? `${createdList.length} periode berhasil dibayar (${skippedPeriods.length} bulan yang sudah lunas dilewati).`
+            : `${createdList.length} periode pembayaran berhasil disimpan sekaligus.`,
+      };
+      if (idemKey) {
+        idempotencyStore.set(idemKey, { createdAt: Date.now(), payload });
+      }
+      return payload;
+    });
+
+    res.status(201).json(result);
+  } catch (err) {
+    handleError(res, err, 'Gagal menyimpan pembayaran rentang.');
+  }
+});
+
 const koreksiSchema = z.object({
   nominal_pembayaran: z.coerce.number().min(0, 'Nominal tidak boleh negatif.').max(100000000),
   metode_pembayaran: z.enum(['Tunai', 'Transfer Bank', 'E-Wallet', 'Lainnya']),
