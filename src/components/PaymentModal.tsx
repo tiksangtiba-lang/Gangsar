@@ -15,6 +15,7 @@ interface PaymentModalProps {
   defaultBulan: number;
   defaultTahun: number;
   allPayments: Pembayaran[];
+  admins: AdminUser[];
   currentAdmin: AdminUser;
   onClose: () => void;
   onSubmit: (payload: {
@@ -24,6 +25,8 @@ interface PaymentModalProps {
     nominal_tagihan: number;
     nominal_pembayaran: number;
     metode_pembayaran: PaymentMethod;
+    nama_penerima: string;
+    email_penerima: string;
     catatan: string;
     idempotencyKey: string;
     confirmExtra: boolean;
@@ -42,16 +45,25 @@ export function PaymentModal({
   defaultBulan,
   defaultTahun,
   allPayments,
+  admins,
   currentAdmin,
   onClose,
   onSubmit,
 }: PaymentModalProps) {
   const wibNow = getWibCurrent();
+  const activeAdmins = useMemo(() => {
+    const active = admins.filter((a) => a.status_admin === 'Aktif');
+    if (active.length === 0) return [currentAdmin];
+    const hasCurrent = active.some((a) => a.email_admin === currentAdmin.email_admin);
+    return hasCurrent ? active : [currentAdmin, ...active];
+  }, [admins, currentAdmin]);
+
   const [bulan, setBulan] = useState(defaultBulan);
   const [tahun, setTahun] = useState(defaultTahun);
   const [nominalTagihan, setNominalTagihan] = useState(0);
   const [nominalPembayaran, setNominalPembayaran] = useState(0);
   const [metode, setMetode] = useState<PaymentMethod>('Tunai');
+  const [receiverEmail, setReceiverEmail] = useState(currentAdmin.email_admin);
   const [catatan, setCatatan] = useState('');
   const [confirmExtra, setConfirmExtra] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -74,12 +86,13 @@ export function PaymentModal({
       const sisa = Math.max(0, customer.biaya_bulanan - alreadyPaid);
       setNominalPembayaran(sisa > 0 ? sisa : customer.biaya_bulanan);
       setMetode('Tunai');
+      setReceiverEmail(currentAdmin.email_admin);
       setCatatan('');
       setConfirmExtra(false);
       setError(null);
       idempotencyKeyRef.current = makeIdempotencyKey();
     }
-  }, [open, customer, defaultBulan, defaultTahun, allPayments]);
+  }, [open, customer, defaultBulan, defaultTahun, allPayments, currentAdmin.email_admin]);
 
   const paidInPeriod = useMemo(() => {
     if (!customer) return 0;
@@ -120,6 +133,8 @@ export function PaymentModal({
 
     setIsSubmitting(true);
     try {
+      const selectedReceiver =
+        activeAdmins.find((a) => a.email_admin === receiverEmail) || currentAdmin;
       await onSubmit({
         id_pelanggan: customer.id_pelanggan,
         periode_bulan: bulan,
@@ -127,6 +142,8 @@ export function PaymentModal({
         nominal_tagihan: nominalTagihan,
         nominal_pembayaran: nominalPembayaran,
         metode_pembayaran: metode,
+        nama_penerima: selectedReceiver.nama_admin,
+        email_penerima: selectedReceiver.email_admin,
         catatan: catatan.trim(),
         idempotencyKey: idempotencyKeyRef.current,
         confirmExtra,
@@ -282,12 +299,17 @@ export function PaymentModal({
             <label className="block text-xs font-semibold text-slate-700 mb-1.5">
               Penerima / Penagih
             </label>
-            <input
-              type="text"
-              value={currentAdmin.nama_admin}
-              disabled
-              className="w-full px-3 py-2.5 rounded-lg border border-slate-200 bg-slate-100 text-slate-600 text-sm"
-            />
+            <select
+              value={receiverEmail}
+              onChange={(e) => setReceiverEmail(e.target.value)}
+              className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-[#1D6FEB]/30 focus:border-[#1D6FEB]"
+            >
+              {activeAdmins.map((adm) => (
+                <option key={adm.id_admin || adm.email_admin} value={adm.email_admin}>
+                  {adm.nama_admin}
+                </option>
+              ))}
+            </select>
           </div>
         </div>
 

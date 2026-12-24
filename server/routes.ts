@@ -777,6 +777,8 @@ const pembayaranSchema = z.object({
   nominal_tagihan: z.coerce.number().min(1, 'Nominal tagihan harus lebih dari 0.').max(100000000),
   nominal_pembayaran: z.coerce.number().min(1, 'Nominal pembayaran harus lebih dari 0.').max(100000000),
   metode_pembayaran: z.enum(['Tunai', 'Transfer Bank', 'E-Wallet', 'Lainnya']),
+  nama_penerima: z.string().trim().max(120).optional(),
+  email_penerima: z.string().trim().max(160).optional(),
   catatan: z.string().trim().max(500).optional().default(''),
   idempotencyKey: z.string().trim().min(8).max(120).optional(),
   confirmExtra: z.boolean().optional().default(false),
@@ -796,6 +798,29 @@ apiRouter.post('/pembayaran', requireSheetsAccess, async (req, res) => {
     }
 
     if (authMode === 'apps_script') {
+      let receiver = {
+        email_admin: admin.email_admin,
+        nama_admin: admin.nama_admin,
+      };
+      const reqEmail = (input.email_penerima || '').toLowerCase().trim();
+      const reqName = (input.nama_penerima || '').trim();
+      if ((reqEmail && reqEmail !== admin.email_admin) || (reqName && reqName !== admin.nama_admin)) {
+        const snapshot = await callAppsScript<AppsScriptReadAllResponse>('readAll');
+        const matched = (snapshot.admin || []).find(
+          (a) =>
+            a.status_admin === 'Aktif' &&
+            ((reqEmail && a.email_admin.toLowerCase() === reqEmail) ||
+              (reqName && a.nama_admin.toLowerCase() === reqName.toLowerCase()))
+        );
+        if (!matched) {
+          throw new SheetsApiError('Penerima/penagih yang dipilih bukan admin aktif yang terdaftar.', 400);
+        }
+        receiver = {
+          email_admin: matched.email_admin,
+          nama_admin: matched.nama_admin,
+        };
+      }
+
       const payload = await callAppsScript<{
         data: PembayaranRow;
         totalPaidPeriod: number;
@@ -812,7 +837,7 @@ apiRouter.post('/pembayaran', requireSheetsAccess, async (req, res) => {
           catatan: input.catatan,
           confirmExtra: input.confirmExtra,
         },
-        { email_admin: admin.email_admin, nama_admin: admin.nama_admin }
+        receiver
       );
       if (idemKey) {
         idempotencyStore.set(idemKey, { createdAt: Date.now(), payload });
@@ -826,10 +851,33 @@ apiRouter.post('/pembayaran', requireSheetsAccess, async (req, res) => {
         return idempotencyStore.get(idemKey)!.payload;
       }
 
-      const [custRows, payRows] = await Promise.all([
+      const [custRows, payRows, adminRows] = await Promise.all([
         readRawRows(spreadsheetId, 'PELANGGAN', sheetsToken),
         readRawRows(spreadsheetId, 'PEMBAYARAN', sheetsToken),
+        readRawRows(spreadsheetId, 'ADMIN', sheetsToken),
       ]);
+
+      let receiver = {
+        email_admin: admin.email_admin,
+        nama_admin: admin.nama_admin,
+      };
+      const reqEmail = (input.email_penerima || '').toLowerCase().trim();
+      const reqName = (input.nama_penerima || '').trim();
+      if ((reqEmail && reqEmail !== admin.email_admin) || (reqName && reqName !== admin.nama_admin)) {
+        const matched = adminRows.find(
+          (r) =>
+            (r[3] || 'Aktif') === 'Aktif' &&
+            ((reqEmail && (r[2] || '').toLowerCase().trim() === reqEmail) ||
+              (reqName && (r[1] || '').trim().toLowerCase() === reqName.toLowerCase()))
+        );
+        if (!matched) {
+          throw new SheetsApiError('Penerima/penagih yang dipilih bukan admin aktif yang terdaftar.', 400);
+        }
+        receiver = {
+          email_admin: (matched[2] || '').toLowerCase().trim(),
+          nama_admin: (matched[1] || '').trim(),
+        };
+      }
 
       const customer = custRows.find((r) => r[0] === input.id_pelanggan);
       if (!customer) {
@@ -871,16 +919,16 @@ apiRouter.post('/pembayaran', requireSheetsAccess, async (req, res) => {
         now.tanggal,
         now.waktu,
         input.metode_pembayaran,
-        admin.nama_admin,
-        admin.email_admin,
+        receiver.nama_admin,
+        receiver.email_admin,
         input.catatan,
         now.iso,
       ];
 
       await appendRows(spreadsheetId, 'PEMBAYARAN', [rowValues], sheetsToken);
       await appendLog(spreadsheetId, sheetsToken, {
-        email_admin: admin.email_admin,
-        nama_admin: admin.nama_admin,
+        email_admin: receiver.email_admin,
+        nama_admin: receiver.nama_admin,
         aktivitas: 'Mencatat pembayaran tagihan',
         data_terkait: `${id_transaksi} · ${nama_pelanggan} (${formatPeriodLabel(input.periode_bulan, input.periode_tahun)}) · Rp${Math.round(input.nominal_pembayaran).toLocaleString('id-ID')}`,
       });
@@ -897,8 +945,8 @@ apiRouter.post('/pembayaran', requireSheetsAccess, async (req, res) => {
         tanggal_pembayaran: now.tanggal,
         waktu_pembayaran: now.waktu,
         metode_pembayaran: input.metode_pembayaran,
-        nama_penerima: admin.nama_admin,
-        email_penerima: admin.email_admin,
+        nama_penerima: receiver.nama_admin,
+        email_penerima: receiver.email_admin,
         catatan: input.catatan,
         created_at: now.iso,
       };

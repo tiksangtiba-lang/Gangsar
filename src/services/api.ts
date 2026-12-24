@@ -202,6 +202,8 @@ export const api = {
       nominal_tagihan: number;
       nominal_pembayaran: number;
       metode_pembayaran: PaymentMethod;
+      nama_penerima?: string;
+      email_penerima?: string;
       catatan: string;
       idempotencyKey: string;
       confirmExtra?: boolean;

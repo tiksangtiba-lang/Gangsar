@@ -465,6 +465,7 @@ export default function App() {
         defaultBulan={selectedBulan}
         defaultTahun={selectedTahun}
         allPayments={data.pembayaran}
+        admins={data.admin}
         currentAdmin={data.currentAdmin}
         onClose={() => setQuickPayCustomer(null)}
         onSubmit={async (payload) => {
